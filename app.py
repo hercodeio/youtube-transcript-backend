@@ -1,8 +1,9 @@
 from youtube_transcript_api import YouTubeTranscriptApi
 from youtube_transcript_api._errors import TranscriptsDisabled, NoTranscriptFound, VideoUnavailable
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify
 from flask_cors import CORS
 import os
+import time
 
 app = Flask(__name__)
 CORS(app)
@@ -12,7 +13,7 @@ def home():
     return jsonify({
         'service': 'YouTube Transcript Backend',
         'status': 'running',
-        'version': '1.0.0'
+        'version': '1.3.0'
     })
 
 @app.route('/health')
@@ -21,70 +22,64 @@ def health():
 
 @app.route('/transcript/<video_id>')
 def get_transcript(video_id):
-    try:
-        print(f"📥 Request for video: {video_id}")
-        
-        # Try to get transcript with fallback languages
+    # Try multiple times with delays
+    max_attempts = 3
+    
+    for attempt in range(max_attempts):
         try:
-            # First try English
-            transcript_list = YouTubeTranscriptApi.get_transcript(video_id, languages=['en'])
-        except:
-            # If English fails, try any available language
-            print("⚠️ English not available, trying any language...")
+            print(f"📥 Attempt {attempt + 1}/{max_attempts} for: {video_id}")
+            
+            # Add delay between attempts (helps with rate limiting)
+            if attempt > 0:
+                time.sleep(2)
+            
+            # Try to get any available transcript
             transcript_list = YouTubeTranscriptApi.get_transcript(video_id)
-        
-        # Combine all segments
-        full_transcript = ' '.join([item['text'] for item in transcript_list])
-        
-        print(f"✅ Success! Length: {len(full_transcript)} chars")
-        
-        return jsonify({
-            'success': True,
-            'video_id': video_id,
-            'transcript': full_transcript,
-            'length': len(full_transcript),
-            'segments': len(transcript_list)
-        })
-        
-    except TranscriptsDisabled:
-        error_msg = 'Transcripts are disabled for this video'
-        print(f"⚠️ {error_msg}")
-        return jsonify({
-            'success': False,
-            'error': error_msg,
-            'error_type': 'transcripts_disabled',
-            'video_id': video_id
-        }), 404
-        
-    except NoTranscriptFound:
-        error_msg = 'No transcript available for this video'
-        print(f"⚠️ {error_msg}")
-        return jsonify({
-            'success': False,
-            'error': error_msg,
-            'error_type': 'no_transcript_found',
-            'video_id': video_id
-        }), 404
-        
-    except VideoUnavailable:
-        error_msg = 'Video is unavailable or private'
-        print(f"⚠️ {error_msg}")
-        return jsonify({
-            'success': False,
-            'error': error_msg,
-            'error_type': 'video_unavailable',
-            'video_id': video_id
-        }), 404
-        
-    except Exception as e:
-        error_msg = str(e)
-        print(f"❌ Unexpected error: {error_msg}")
-        return jsonify({
-            'success': False,
-            'error': error_msg,
-            'error_type': 'unknown',
-            'video_id': video_id
-        }), 500
+            
+            full_transcript = ' '.join([item['text'] for item in transcript_list])
+            
+            print(f"✅ Success on attempt {attempt + 1}! Length: {len(full_transcript)}")
+            
+            return jsonify({
+                'success': True,
+                'video_id': video_id,
+                'transcript': full_transcript,
+                'length': len(full_transcript),
+                'attempt': attempt + 1
+            })
+            
+        except TranscriptsDisabled:
+            return jsonify({
+                'success': False,
+                'error': 'Transcripts are disabled for this video',
+                'video_id': video_id
+            }), 404
+            
+        except NoTranscriptFound:
+            return jsonify({
+                'success': False,
+                'error': 'No transcript found for this video',
+                'video_id': video_id
+            }), 404
+            
+        except VideoUnavailable:
+            return jsonify({
+                'success': False,
+                'error': 'Video is unavailable',
+                'video_id': video_id
+            }), 404
+            
+        except Exception as e:
+            error_msg = str(e)
+            print(f"⚠️ Attempt {attempt + 1} failed: {error_msg}")
+            
+            if attempt == max_attempts - 1:
+                # Last attempt failed
+                return jsonify({
+                    'success': False,
+                    'error': f'All {max_attempts} attempts failed: {error_msg}',
+                    'video_id': video_id
+                }), 500
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
